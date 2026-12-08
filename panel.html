@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>收藏整理助手</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-top">
+      <h1>让收藏各有所归</h1>
+      <span id="activityIndicator" class="activity-badge" hidden></span>
+      <details id="moreTools" class="header-menu">
+        <summary>更多</summary>
+        <div class="tools-panel">
+          <button id="export" class="menu-action">导出记录</button>
+          <details class="tool-details">
+            <summary>页面检测</summary>
+            <button id="diagnose">检查当前页面</button>
+            <pre id="diagnostics"></pre>
+          </details>
+          <details class="tool-details">
+            <summary>使用说明</summary>
+            <p class="hint">已在目标专辑的笔记会跳过，其他笔记会移动到目标专辑。任务失败后可重试，待恢复任务需先处理。</p>
+            <p class="hint">执行期间可继续追加待办。关闭侧栏后，当前笔记会继续完成，剩余待办下次续接。</p>
+            <p class="hint">记录保存在本地浏览器，可随时导出备份。</p>
+          </details>
+        </div>
+      </details>
+    </div>
+    <div class="connection-row">
+      <button id="connect" class="quiet connect-button">连接页面</button>
+      <span id="scanSummary">尚未扫描</span>
+      <details id="scanDetails" class="scan-menu">
+        <summary>扫描 <span aria-hidden="true">⌄</span></summary>
+        <div class="scan-panel">
+          <div class="panel-heading">扫描与专辑</div>
+          <p id="connection" class="hint">请连接自己的小红书收藏页面。</p>
+          <div class="buttons">
+            <button id="scan" class="primary">扫描收藏与专辑</button>
+            <button id="stopScan" disabled>暂停扫描</button>
+          </div>
+          <button id="scanBoards" class="quiet">仅核对专辑归属</button>
+          <div id="coverage" class="stat">尚未扫描</div>
+          <p class="hint">收藏列表未完整时，可单独核对专辑，再归类已扫描的笔记。</p>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <nav class="main-tabs" role="tablist" aria-label="工作区">
+    <button id="filterTab" role="tab" aria-selected="true" aria-controls="filterPage">筛选</button>
+    <button id="pendingTab" role="tab" aria-selected="false" aria-controls="pendingPage" tabindex="-1">待办 0</button>
+    <button id="completedTab" role="tab" aria-selected="false" aria-controls="completedPage" tabindex="-1">已完成 0</button>
+  </nav>
+
+  <aside id="recoveryNotice" class="recovery-banner" hidden>
+    <button id="recover" class="danger" hidden>先恢复未完成的收藏</button>
+  </aside>
+
+  <main class="workspace">
+    <section id="filterPage" class="workspace-page filter-page" role="tabpanel" aria-labelledby="filterTab">
+      <div class="filter-tools">
+        <label for="query" class="sr-only">标题关键词，空格分隔</label>
+        <input id="query" type="search" placeholder="筛选标题，多个关键词用空格分隔" autocomplete="off">
+        <div class="filter-row">
+          <button id="unassigned" class="filter-chip" aria-pressed="false" disabled>未归入任何专辑</button>
+          <select id="matchMode" aria-label="关键词匹配方式">
+            <option value="any">任一关键词</option>
+            <option value="all">全部关键词</option>
+          </select>
+        </div>
+        <p id="filterHint" class="hint">核对专辑归属后，可筛选未归类笔记。</p>
+      </div>
+      <div class="list-toolbar">
+        <span id="matchCount">0 篇匹配</span>
+        <div><button id="selectAll" class="text-button">全选</button><button id="clearSelection" class="text-button">清空勾选</button></div>
+      </div>
+      <div id="notes" class="notes" aria-label="筛选结果"></div>
+      <div class="selection-actions">
+        <div class="selection-heading">
+          <span id="selectionCount">已选 0 篇</span>
+          <details id="selectionMore" class="selection-menu">
+            <summary>更多操作</summary>
+            <div class="selection-popover">
+              <button id="uncollect" class="danger wide">加入取消收藏待办</button>
+              <p class="hint">开始执行后，笔记会从收藏及所属专辑移除。</p>
+            </div>
+          </details>
+        </div>
+        <div class="enqueue-row">
+          <label for="board" class="sr-only">目标专辑</label>
+          <select id="board"><option value="">选择目标专辑</option></select>
+          <button id="enqueue" class="primary">加入待办</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="pendingPage" class="workspace-page" role="tabpanel" aria-labelledby="pendingTab" hidden>
+      <div class="queue-heading">
+        <div id="progress" class="queue-summary">暂无待办</div>
+        <div class="queue-actions">
+          <button id="run" class="primary">开始 / 续接</button>
+          <button id="pause" disabled>暂停</button>
+          <button id="retry" class="text-button">重试失败</button>
+          <button id="clearJobs" class="text-button" title="清除待处理和失败项">清空待办</button>
+        </div>
+        <div id="currentTask" class="current-task" hidden>
+          <div class="current-task-label">正在处理</div>
+          <div id="currentTaskTitle"></div>
+          <div id="currentTaskDetail" class="hint"></div>
+        </div>
+      </div>
+      <div id="jobs" class="jobs-list" aria-label="待办任务"></div>
+    </section>
+
+    <section id="completedPage" class="workspace-page" role="tabpanel" aria-labelledby="completedTab" hidden>
+      <div class="history-heading">
+        <span id="completedProgress" class="queue-summary">暂无已完成记录</span>
+        <button id="clearHistory" class="text-button">清除历史记录</button>
+      </div>
+      <div id="completedJobs" class="jobs-list" aria-label="已完成记录"></div>
+    </section>
+  </main>
+  <footer id="status" role="status" aria-live="polite">准备就绪</footer>
+  <script src="core.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

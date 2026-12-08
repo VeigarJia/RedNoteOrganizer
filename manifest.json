@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "小红书收藏整理助手",
+  "version": "0.1.0",
+  "description": "扫描收藏、按标题筛选并归入已有专辑，支持暂停续接与收藏恢复。",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "sidePanel"],
+  "host_permissions": ["https://www.xiaohongshu.com/*"],
+  "background": {"service_worker": "background.js"},
+  "action": {"default_title": "打开收藏整理助手"},
+  "side_panel": {"default_path": "panel.html"},
+  "content_scripts": [{"matches": ["https://www.xiaohongshu.com/*"], "js": ["core.js", "transaction.js", "content.js"], "run_at": "document_idle"}]
+}

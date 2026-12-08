@@ -1,0 +1,11 @@
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+coverage/
+*.log
+.env
+.env.*
+__pycache__/
+*.py[cod]
+小红书收藏整理记录-*.json
