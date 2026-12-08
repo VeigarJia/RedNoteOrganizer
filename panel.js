@@ -4,7 +4,9 @@ let tabId = null, account = null, profileUrl = null, active = false, selected = 
 let catalog = {records: [], complete: false}, inventory = {boards: [], complete: false}, allJobs = [], journal = null;
 let jobsView = 'filter';
 let currentJobId = null, lookupState = null;
+let boardOptionsAccount = null, boardOptionsSignature = null;
 let unassignedOnly = false;
+let excludeQueued = false;
 let activity = null, enqueuing = false;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const say = value => { $('status').textContent = value; };
@@ -63,6 +65,7 @@ async function connect() {
   const settings = state[`settings:${account}`] || {};
   $('query').value = settings.query || ''; $('matchMode').value = settings.matchMode || 'any';
   unassignedOnly = settings.unassignedOnly === true;
+  excludeQueued = settings.excludeQueued === true;
   await refresh();
   if (!ctx.busy) {
     const stale = allJobs.filter(j => j.status === 'running');
@@ -81,11 +84,18 @@ function membershipReady() { return inventory.complete && inventory.boards.every
 function filtered() {
   if (unassignedOnly && !membershipReady()) return [];
   const assigned = unassignedOnly ? new Set(inventory.boards.flatMap(board => board.noteIds || [])) : null;
-  return catalog.records.filter(note => (!assigned || !assigned.has(note.id)) && RNO.matches(note.title, $('query').value, $('matchMode').value));
+  const queued = excludeQueued ? new Set(allJobs.filter(job => ['pending', 'running', 'failed', 'recovery'].includes(job.status)).map(job => job.note.id)) : null;
+  return catalog.records.filter(note => (!assigned || !assigned.has(note.id)) && (!queued || !queued.has(note.id)) && RNO.matches(note.title, $('query').value, $('matchMode').value));
 }
 async function toggleUnassignedFilter() {
   if (!membershipReady()) throw Error(membershipScanMessage());
   unassignedOnly = !unassignedOnly;
+  selected.clear();
+  await Promise.all([saveSelection(), saveSettings()]);
+  renderNotes();
+}
+async function toggleQueuedFilter() {
+  excludeQueued = !excludeQueued;
   selected.clear();
   await Promise.all([saveSelection(), saveSettings()]);
   renderNotes();
@@ -99,8 +109,9 @@ function renderNotes() {
   const ready = membershipReady();
   $('unassigned').disabled = !ready;
   $('unassigned').setAttribute('aria-pressed', String(unassignedOnly));
-  $('filterHint').hidden = ready && !unassignedOnly;
-  $('filterHint').textContent = ready ? '仅显示未归入任何专辑的笔记，可与标题关键词组合筛选。再次点击按钮显示全部。' : '核对专辑归属后，可筛选未归入任何专辑的笔记。';
+  $('excludeQueued').setAttribute('aria-pressed', String(excludeQueued));
+  $('filterHint').hidden = ready && !unassignedOnly && !excludeQueued;
+  $('filterHint').textContent = !ready ? '核对专辑归属后，可筛选未归入任何专辑的笔记。' : unassignedOnly && excludeQueued ? '仅显示未归类且没有待办的笔记，可叠加关键词。' : excludeQueued ? '已隐藏有待办的笔记，可叠加关键词。' : '仅显示未归入任何专辑的笔记，可叠加关键词。';
   const notes = filtered();
   $('matchCount').textContent = `${notes.length} 篇匹配`;
   $('selectionCount').textContent = `已选 ${selected.size} 篇`;
@@ -110,7 +121,7 @@ function renderNotes() {
     const empty = document.createElement('div'); empty.className = 'empty-state';
     empty.textContent = catalog.records.length ? '没有符合条件的笔记' : '先连接页面并扫描收藏';
     if (catalog.records.length) {
-      const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '试试其他关键词，或调整未归类条件。'; empty.append(hint);
+      const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '试试其他关键词，或调整筛选条件。'; empty.append(hint);
     }
     $('notes').append(empty);
   }
@@ -214,6 +225,23 @@ function setJobsView(view) {
   jobsView = view;
   renderJobs();
 }
+function renderBoardOptions(savedBoardId) {
+  const select = $('board');
+  const signature = JSON.stringify([account, inventory.boards.map(board => [board.id, board.name])]);
+  // Progress, jobs and selection all trigger refresh(). Keep the option nodes
+  // intact while the native picker is open unless its actual choices change.
+  if (signature === boardOptionsSignature) return;
+  const wanted = boardOptionsAccount === account ? select.value : savedBoardId || '';
+  const placeholder = document.createElement('option');
+  placeholder.value = ''; placeholder.textContent = inventory.boards.length ? '选择目标专辑' : '请先扫描专辑';
+  const options = inventory.boards.map(board => {
+    const option = document.createElement('option'); option.value = board.id; option.textContent = board.name; return option;
+  });
+  select.replaceChildren(placeholder, ...options);
+  select.value = inventory.boards.some(board => board.id === wanted) ? wanted : '';
+  boardOptionsAccount = account;
+  boardOptionsSignature = signature;
+}
 async function refresh() {
   if (!account) return;
   const data = await chrome.storage.local.get(null);
@@ -222,11 +250,7 @@ async function refresh() {
   inventory = data[`boards:${account}`] || {boards: [], complete: false};
   allJobs = Object.entries(data).filter(([key, value]) => key.startsWith('job:') && value.account === account).map(([, value]) => value);
   journal = data.journal || null;
-  const oldBoard = $('board').value || data[`settings:${account}`]?.boardId;
-  $('board').replaceChildren();
-  const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = inventory.boards.length ? '选择已有专辑' : '请先扫描专辑'; $('board').append(placeholder);
-  for (const b of inventory.boards) { const option = document.createElement('option'); option.value = b.id; option.textContent = b.name; $('board').append(option); }
-  if (inventory.boards.some(b => b.id === oldBoard)) $('board').value = oldBoard;
+  renderBoardOptions(data[`settings:${account}`]?.boardId);
   const progress = data.scanProgress;
   const endedBelowTotal = catalog.complete && ['end', 'available'].includes(catalog.finishReason) && catalog.expected != null && catalog.records.length < catalog.expected;
   const coverage = endedBelowTotal ? `可见 ${catalog.records.length} / 页面标示 ${catalog.expected} 篇 · 已按可见内容完成扫描，差额可能为失效或不可见笔记` : `已扫描 ${catalog.records.length}${catalog.expected != null ? ' / ' + catalog.expected : ''} 篇 · ${catalog.complete ? (catalog.finishReason === 'available' ? '已按可见内容完成扫描' : catalog.finishReason === 'end' ? '已到列表末尾' : '已核对数量') : '搜索仅覆盖已扫描内容'}`;
@@ -239,7 +263,7 @@ async function refresh() {
   renderNotes(); renderJobs();
 }
 async function saveSelection() { if (account) await chrome.storage.local.set({[`selection:${account}`]: [...selected]}); }
-async function saveSettings() { if (account) await chrome.storage.local.set({[`settings:${account}`]: {query: $('query').value, matchMode: $('matchMode').value, boardId: $('board').value, unassignedOnly}}); }
+async function saveSettings() { if (account) await chrome.storage.local.set({[`settings:${account}`]: {query: $('query').value, matchMode: $('matchMode').value, boardId: $('board').value, unassignedOnly, excludeQueued}}); }
 async function paused() { return !!(await chrome.storage.local.get('control')).control?.pause; }
 async function scanAll({boardsOnly = false} = {}) {
   if (!account) await connect();
@@ -437,6 +461,7 @@ action('scanBoards', () => scanAll({boardsOnly: true}));
 action('clearJobs', clearJobs);
 action('clearHistory', clearHistory);
 action('unassigned', toggleUnassignedFilter);
+action('excludeQueued', toggleQueuedFilter);
 action('filterTab', () => setJobsView('filter'));
 action('pendingTab', () => setJobsView('pending'));
 action('completedTab', () => setJobsView('completed'));

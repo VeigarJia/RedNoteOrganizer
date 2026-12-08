@@ -65,7 +65,10 @@
         <label for="query" class="sr-only">标题关键词，空格分隔</label>
         <input id="query" type="search" placeholder="筛选标题，多个关键词用空格分隔" autocomplete="off">
         <div class="filter-row">
-          <button id="unassigned" class="filter-chip" aria-pressed="false" disabled>未归入任何专辑</button>
+          <div class="filter-chips">
+            <button id="unassigned" class="filter-chip" aria-pressed="false" disabled>未归入任何专辑</button>
+            <button id="excludeQueued" class="filter-chip" aria-pressed="false">排除已有待办</button>
+          </div>
           <select id="matchMode" aria-label="关键词匹配方式">
             <option value="any">任一关键词</option>
             <option value="all">全部关键词</option>

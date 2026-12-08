@@ -78,3 +78,33 @@ test('cancellation tasks are not shown as planned membership in a board', () => 
   f.call("allJobs = [{note: {id: 'c'}, action: 'uncollect', status: 'pending'}];");
   assert.equal(f.call("plannedBoards({id: 'c'}).length"), 0);
 });
+test('queued filter excludes all unfinished job states while keeping finished history visible', async () => {
+  const f = fixture();
+  f.call(`catalog.records = ['pending','running','failed','recovery','success','skipped','new'].map(id=>({id,title:id}));
+    allJobs = ['pending','running','failed','recovery','success','skipped'].map(status=>({status,action:'uncollect',note:{id:status}}));`);
+  await f.call('toggleQueuedFilter()');
+  assert.deepEqual(f.ids(), ['success', 'skipped', 'new']);
+});
+test('queued filter combines with unassigned and keyword filters and saves the choice', async () => {
+  const f = fixture();
+  f.call("allJobs = [{status:'pending',action:'uncollect',note:{id:'c'}}]; selected.add('a');");
+  await f.call('toggleUnassignedFilter()');
+  await f.call('toggleQueuedFilter()');
+  f.fields.query.value = '英语';
+  assert.deepEqual(f.ids(), []);
+  f.fields.query.value = '旅行';
+  assert.deepEqual(f.ids(), ['d']);
+  assert.equal(f.call('selected.size'), 0);
+  assert.equal(f.storage['selection:account'].length, 0);
+  assert.equal(f.storage['settings:account'].excludeQueued, true);
+  await f.call('toggleQueuedFilter()');
+  assert.equal(f.storage['settings:account'].excludeQueued, false);
+});
+test('new queue entries disappear from filtered results and deleted entries reappear', async () => {
+  const f = fixture();
+  await f.call('toggleQueuedFilter()');
+  f.call("allJobs = [{status:'pending',note:{id:'c'}}];");
+  assert.deepEqual(f.ids(), ['a', 'b', 'd']);
+  f.call('allJobs = []');
+  assert.deepEqual(f.ids(), ['a', 'b', 'c', 'd']);
+});
