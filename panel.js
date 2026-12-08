@@ -7,7 +7,7 @@ let currentJobId = null, lookupState = null;
 let boardOptionsAccount = null, boardOptionsSignature = null;
 let unassignedOnly = false;
 let excludeQueued = false;
-let activity = null, enqueuing = false;
+let activity = null, enqueuing = false, scanningKind = null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const say = value => { $('status').textContent = value; };
 async function rpc(type, extra = {}) {
@@ -204,7 +204,7 @@ function renderJobs() {
   renderSelectionActions(); $('retry').disabled = active;
   $('clearJobs').disabled = active || !allJobs.some(job => ['pending', 'failed'].includes(job.status) && canDeleteJob(job, journal));
   $('clearHistory').disabled = active || !allJobs.some(job => ['success', 'skipped'].includes(job.status) && canDeleteJob(job, journal));
-  $('stopScan').disabled = !active;
+  $('stopScan').disabled = !active || activity !== 'scan';
   const running = allJobs.find(job => job.status === 'running');
   const current = allJobs.find(job => job.id === currentJobId && ['pending', 'running'].includes(job.status)) || running;
   $('currentTask').hidden = !current;
@@ -213,7 +213,7 @@ function renderJobs() {
     $('currentTaskDetail').textContent = lookupState?.noteId === current.note.id && lookupState.status === 'searching' ? `正在定位 · 已查找 ${lookupState.seenCount} 篇` : current.action === 'uncollect' ? '正在取消收藏' : `归入「${current.board.name}」`;
   }
   $('activityIndicator').hidden = !active && !running;
-  $('activityIndicator').textContent = activity === 'scan' ? '扫描中' : activity === 'recover' ? '恢复中' : '执行中';
+  $('activityIndicator').textContent = activity === 'scan' ? (scanningKind === 'boards' ? '扫描专辑中' : '扫描收藏中') : activity === 'recover' ? '恢复中' : '执行中';
   $('pause').disabled = !active && !running;
   $('run').textContent = active && activity === 'run' ? '正在执行' : '开始 / 续接';
 }
@@ -227,16 +227,21 @@ function setJobsView(view) {
   jobsView = view;
   renderJobs();
 }
+const boardNameOrder = new Intl.Collator('zh-Hans-CN-u-co-pinyin', {numeric: true, sensitivity: 'base'});
+function sortedBoards() {
+  return [...inventory.boards].sort((a, b) => boardNameOrder.compare(a.name.normalize('NFKC').trim(), b.name.normalize('NFKC').trim()) || a.id.localeCompare(b.id));
+}
 function renderBoardOptions(savedBoardId) {
   const select = $('board');
-  const signature = JSON.stringify([account, inventory.boards.map(board => [board.id, board.name])]);
+  const boards = sortedBoards();
+  const signature = JSON.stringify([account, boards.map(board => [board.id, board.name])]);
   // Progress, jobs and selection all trigger refresh(). Keep the option nodes
   // intact while the native picker is open unless its actual choices change.
   if (signature === boardOptionsSignature) return;
   const wanted = boardOptionsAccount === account ? select.value : savedBoardId || '';
   const placeholder = document.createElement('option');
   placeholder.value = ''; placeholder.textContent = inventory.boards.length ? '选择目标专辑' : '请先扫描专辑';
-  const options = inventory.boards.map(board => {
+  const options = boards.map(board => {
     const option = document.createElement('option'); option.value = board.id; option.textContent = board.name; return option;
   });
   select.replaceChildren(placeholder, ...options);
@@ -257,6 +262,10 @@ async function refresh() {
   const endedBelowTotal = catalog.complete && ['end', 'available'].includes(catalog.finishReason) && catalog.expected != null && catalog.records.length < catalog.expected;
   const coverage = endedBelowTotal ? `可见 ${catalog.records.length} / 页面标示 ${catalog.expected} 篇 · 已按可见内容完成扫描，差额可能为失效或不可见笔记` : `已扫描 ${catalog.records.length}${catalog.expected != null ? ' / ' + catalog.expected : ''} 篇 · ${catalog.complete ? (catalog.finishReason === 'available' ? '已按可见内容完成扫描' : catalog.finishReason === 'end' ? '已到列表末尾' : '已核对数量') : '搜索仅覆盖已扫描内容'}`;
   const checkedBoards = inventory.boards.filter(b => b.complete).length;
+  const notesPlan = data[`scanPlan:${account}:notes`], boardsPlan = data[`scanPlan:${account}:boards`];
+  const planStatus = plan => plan?.status === 'stale' ? ' · 收藏有变化，请重新扫描' : plan?.status === 'paused' || plan?.status === 'scanning' && !active ? ' · 可续接' : plan?.status === 'partial' ? ' · 尚未完整，可续接' : '';
+  $('notesScanStatus').textContent = `${catalog.complete ? '已完成' : '已读取'} ${catalog.records.length} 篇${planStatus(notesPlan)}`;
+  $('boardsScanStatus').textContent = `${inventory.complete ? '已完成归属核对' : `已核对 ${checkedBoards}/${inventory.boards.length} 个专辑`}${planStatus(boardsPlan)}`;
   const lookup = data.lookupProgress;
   lookupState = lookup || null;
   $('scanSummary').textContent = catalog.updatedAt || inventory.updatedAt ? `${catalog.records.length.toLocaleString('zh-CN')} 篇 · ${inventory.boards.length} 个专辑` : '尚未扫描';
@@ -267,72 +276,95 @@ async function refresh() {
 async function saveSelection() { if (account) await chrome.storage.local.set({[`selection:${account}`]: [...selected]}); }
 async function saveSettings() { if (account) await chrome.storage.local.set({[`settings:${account}`]: {query: $('query').value, matchMode: $('matchMode').value, boardId: $('board').value, unassignedOnly, excludeQueued}}); }
 async function paused() { return !!(await chrome.storage.local.get('control')).control?.pause; }
-async function scanAll({boardsOnly = false} = {}) {
+async function scanCollection() { return scanInventory('notes'); }
+async function scanAlbums() { return scanInventory('boards'); }
+async function scanInventory(kind) {
+  if (active || enqueuing) throw Error('请等待当前操作结束后再扫描');
   if (!account) await connect();
+  await refresh();
+  if (active || enqueuing) throw Error('请等待当前操作结束后再扫描');
   if (journal) throw Error('请先恢复未完成的收藏');
-  active = true; activity = 'scan'; renderJobs();
+  active = true; activity = 'scan'; scanningKind = kind; renderJobs();
   $('scanDetails').open = true;
-  await chrome.storage.local.set({control: {pause: false}});
-  const planKey = `plan:${account}`;
-  let plan = (await chrome.storage.local.get(planKey))[planKey];
-  if (!plan || plan.status === 'complete') plan = {startedAt: Date.now(), notesDone: boardsOnly && catalog.complete, boardListDone: false, boards: [], completedBoardIds: [], status: 'scanning'};
-  // Repair older plans that marked an incomplete collection scan as done.
-  if (!catalog.complete) plan.notesDone = false;
-  plan.status = 'scanning';
+  const planKey = `scanPlan:${account}:${kind}`;
+  let plan;
   try {
-    inventory.complete = false;
-    await chrome.storage.local.set({[`boards:${account}`]: inventory});
-    await chrome.storage.local.set({[planKey]: plan});
-    if (!boardsOnly && !plan.notesDone && !await paused()) {
-      say('正在扫描收藏列表。可以暂停；已读内容会保留。');
+    const state = await chrome.storage.local.get([planKey, `plan:${account}`]);
+    plan = state[planKey];
+    // Preserve unfinished album checkpoints from the former combined scanner.
+    const legacy = state[`plan:${account}`];
+    if (!plan && kind === 'boards' && legacy && legacy.status !== 'complete' && !inventory.complete) plan = {...legacy, kind};
+    if (!plan || ['complete', 'stale'].includes(plan.status)) plan = {kind, startedAt: Date.now(), boardListDone: false, boards: [], completedBoardIds: []};
+    plan.status = 'scanning';
+    await chrome.storage.local.set({control: {pause: false}, [planKey]: plan});
+    if (kind === 'notes') {
+      const previousIds = new Set(catalog.records.map(note => note.id));
+      say('正在扫描收藏。可暂停；扫描专辑需单独点击。');
       await goto(profileUrl + '?tab=fav&subTab=note');
       const result = await rpc('scan', {kind: 'notes'});
       await chrome.storage.local.set({[`catalog:${account}`]: result});
-      if (result.paused) return;
-      // Collection coverage controls search coverage, not membership coverage.
-      // Keep a partial catalog partial, but still check every original board.
-      plan.notesDone = result.complete;
-      await chrome.storage.local.set({[planKey]: plan});
+      const changed = result.records.some(note => !previousIds.has(note.id)) || result.complete && result.records.length !== previousIds.size;
+      if (changed) {
+        // New/deleted saves may have different membership. Keep the snapshot,
+        // but require a fresh album check before modifying collection state.
+        inventory = {...inventory, complete: false, boards: inventory.boards.map(board => ({...board, complete: false}))};
+        await chrome.storage.local.set({[`boards:${account}`]: inventory,
+          [`scanPlan:${account}:boards`]: {kind: 'boards', status: 'stale'}});
+      }
+      plan.status = result.paused ? 'paused' : result.complete ? 'complete' : 'partial';
+      plan.count = result.records.length; plan.expected = result.expected;
+      say(result.paused ? '收藏扫描已暂停，已读内容保留。点击「扫描收藏」可续接。' : result.complete ? `收藏扫描完成，共 ${result.records.length} 篇。${changed || !inventory.complete ? '请点击「扫描专辑」核对归属。' : '专辑归属记录已保留。'}` : '收藏扫描尚未完整，已读内容保留。可续接收藏扫描，也可单独扫描专辑。');
+      return;
     }
+    // Album scanning owns its own directory and membership checkpoints.
+    plan.completedBoardIds = (plan.completedBoardIds || []).filter(boardId => inventory.boards.some(board => board.id === boardId && board.complete));
+    inventory = {...inventory, complete: false, boards: inventory.boards.map(board => ({...board, complete: plan.completedBoardIds.includes(board.id)}))};
+    await chrome.storage.local.set({[`boards:${account}`]: inventory});
     if (!plan.boardListDone && !await paused()) {
       say('正在读取已有专辑。');
       await goto(profileUrl + '?tab=fav&subTab=board');
       const result = await rpc('scan', {kind: 'boards'});
-      if (!result.complete) throw Error('专辑列表尚未确认完整；扫描进度已保留，请继续扫描。');
-      plan.boards = result.records; plan.boardListDone = true;
+      if (result.paused) { say('专辑目录扫描已暂停。点击「扫描专辑」可续接。'); return; }
+      if (!result.complete) throw Error('专辑列表尚未确认完整；请点击「扫描专辑」续接。');
+      plan.boards = result.records; plan.boardListDone = true; plan.completedBoardIds = [];
       inventory = {account, boards: result.records.map(b => ({...b, complete: false, noteIds: []})), complete: false, updatedAt: Date.now()};
       await chrome.storage.local.set({[`boards:${account}`]: inventory, [planKey]: plan});
     }
     for (const board of plan.boards) {
       if (await paused()) return;
       if (plan.completedBoardIds.includes(board.id)) continue;
+      plan.currentBoardId = board.id;
+      await chrome.storage.local.set({[planKey]: plan});
       say(`核对原专辑归属：${board.name}。这一步不会修改收藏。`);
       await goto(board.url);
       const result = await rpc('scan', {kind: 'notes', boardId: board.id, expected: board.expected});
       inventory = (await chrome.storage.local.get(`boards:${account}`))[`boards:${account}`];
       inventory.boards = inventory.boards.map(b => b.id === board.id ? {...b, complete: result.complete, finishReason: result.finishReason, noteIds: result.records.map(n => n.id), expected: result.expected} : b);
       await chrome.storage.local.set({[`boards:${account}`]: inventory});
-      if (result.paused) return;
+      if (result.paused) { say('专辑扫描已暂停。点击「扫描专辑」可续接，已核对的专辑会跳过。'); return; }
       if (!result.complete) throw Error(`「${board.name}」尚未确认完整，请继续扫描后再归类。`);
       plan.completedBoardIds.push(board.id);
       await chrome.storage.local.set({[planKey]: plan});
     }
     if (await paused()) return;
     inventory.complete = plan.boardListDone && inventory.boards.every(b => b.complete);
-    inventory.updatedAt = Date.now(); plan.status = plan.notesDone ? 'complete' : 'partial';
+    inventory.updatedAt = Date.now(); plan.status = 'complete'; plan.currentBoardId = null;
     await chrome.storage.local.set({[`boards:${account}`]: inventory, [planKey]: plan});
-    say(plan.notesDone ? '扫描结束。可以搜索标题、勾选笔记并加入待办。' : '专辑归属核对完成。可以对已扫描的笔记搜索并归类；收藏列表仍保留未完整标记。');
+    say(`专辑扫描完成，已核对 ${inventory.boards.length} 个专辑。${catalog.records.length ? '可以归类已扫描的笔记。' : '请点击「扫描收藏」读取笔记列表。'}`);
     await goto(profileUrl + '?tab=fav&subTab=note');
   } finally {
-    active = false; activity = null;
-    if (!['complete', 'partial'].includes(plan.status)) { plan.status = 'paused'; await chrome.storage.local.set({[planKey]: plan}); }
+    active = false; activity = null; scanningKind = null;
+    if (plan) {
+      if (plan.status === 'scanning') plan.status = 'paused';
+      await chrome.storage.local.set({[planKey]: {...plan, updatedAt: Date.now()}});
+    }
     await refresh();
   }
 }
 function membershipScanMessage() {
   const pending = inventory.boards.filter(b => !b.complete);
   const detail = pending.length ? `尚有 ${pending.length} 个专辑未核对：${pending.slice(0, 3).map(b => `「${b.name}」`).join('、')}${pending.length > 3 ? '等' : ''}。` : '';
-  return `${detail}请点击「仅核对专辑归属」，完成后可归类已扫描的笔记。`;
+  return `${detail}请点击「扫描专辑」，完成后可归类已扫描的笔记。`;
 }
 async function enqueue(action = 'organize') {
   if (enqueuing) return;
@@ -457,9 +489,9 @@ async function recover() {
   finally { active = false; activity = null; await refresh(); }
 }
 function action(id, fn) { $(id).addEventListener('click', () => Promise.resolve().then(fn).catch(e => say(e.message))); }
-action('connect', connect); action('scan', scanAll); action('run', run); action('enqueue', enqueue); action('recover', recover);
+action('connect', connect); action('scan', scanCollection); action('run', run); action('enqueue', enqueue); action('recover', recover);
 action('uncollect', () => enqueue('uncollect'));
-action('scanBoards', () => scanAll({boardsOnly: true}));
+action('scanBoards', scanAlbums);
 action('clearJobs', clearJobs);
 action('clearHistory', clearHistory);
 action('unassigned', toggleUnassignedFilter);
@@ -485,7 +517,10 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') for (const id of menus) $(id).open = false;
 });
-const pause = async () => { await chrome.storage.local.set({control: {pause: true}}); say('已请求暂停；会先完成当前笔记的操作，再停下。'); };
+const pause = async () => {
+  await chrome.storage.local.set({control: {pause: true}});
+  say(activity === 'scan' ? `已请求暂停${scanningKind === 'boards' ? '专辑' : '收藏'}扫描，已读进度会保留。` : '已请求暂停；会先完成当前笔记的操作，再停下。');
+};
 action('pause', pause); action('stopScan', pause);
 action('retry', async () => { await refresh(); const failed = allJobs.filter(j => j.status === 'failed'); for (const job of failed) await chrome.storage.local.set({[`job:${job.id}`]: {...job, status: 'pending', message: '等待重试', updatedAt: Date.now()}}); say(`已将 ${failed.length} 篇失败项放回待办。完成必要的重新扫描后，点击开始 / 续接。`); await refresh(); });
 action('selectAll', async () => { filtered().forEach(n => selected.add(n.id)); await saveSelection(); renderNotes(); });
@@ -493,7 +528,7 @@ action('clearSelection', async () => { selected.clear(); await saveSelection(); 
 action('diagnose', async () => { $('diagnostics').textContent = JSON.stringify(await rpc('diagnose'), null, 2); });
 action('export', async () => {
   const data = await chrome.storage.local.get(null);
-  const scoped = Object.fromEntries(Object.entries(data).filter(([key, value]) => key.includes(account) || (['journal', 'scanProgress', 'lookupProgress'].includes(key) && value.account === account)));
+  const scoped = Object.fromEntries(Object.entries(data).filter(([key, value]) => key !== 'aiPairingToken' && (key.includes(account) || (['journal', 'scanProgress', 'lookupProgress'].includes(key) && value.account === account))));
   const blob = new Blob([JSON.stringify({version: 1, exportedAt: new Date().toISOString(), data: scoped}, null, 2)], {type: 'application/json'});
   const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = '小红书收藏整理记录-' + new Date().toISOString().slice(0,10) + '.json'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 });

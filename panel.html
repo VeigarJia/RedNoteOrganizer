@@ -35,15 +35,15 @@
       <details id="scanDetails" class="scan-menu">
         <summary>扫描 <span aria-hidden="true">⌄</span></summary>
         <div class="scan-panel">
-          <div class="panel-heading">扫描与专辑</div>
+          <div class="panel-heading">扫描</div>
           <p id="connection" class="hint">请连接自己的小红书收藏页面。</p>
-          <div class="buttons">
-            <button id="scan" class="primary">扫描收藏与专辑</button>
-            <button id="stopScan" disabled>暂停扫描</button>
+          <div class="scan-actions">
+            <div><button id="scan" class="primary">扫描收藏</button><p id="notesScanStatus" class="hint">尚未扫描收藏</p></div>
+            <div><button id="scanBoards" class="primary">扫描专辑</button><p id="boardsScanStatus" class="hint">尚未扫描专辑</p></div>
           </div>
-          <button id="scanBoards" class="quiet">仅核对专辑归属</button>
+          <button id="stopScan" class="quiet" disabled>暂停扫描</button>
           <div id="coverage" class="stat">尚未扫描</div>
-          <p class="hint">收藏列表未完整时，可单独核对专辑，再归类已扫描的笔记。</p>
+          <p class="hint">首次使用先扫描收藏，再扫描专辑核对归属。两项可分别更新和续接。</p>
         </div>
       </details>
     </div>
@@ -54,10 +54,6 @@
     <button id="pendingTab" role="tab" aria-selected="false" aria-controls="pendingPage" tabindex="-1">待办 0</button>
     <button id="completedTab" role="tab" aria-selected="false" aria-controls="completedPage" tabindex="-1">已完成 0</button>
   </nav>
-
-  <aside id="recoveryNotice" class="recovery-banner" hidden>
-    <button id="recover" class="danger" hidden>先恢复未完成的收藏</button>
-  </aside>
 
   <main class="workspace">
     <section id="filterPage" class="workspace-page filter-page" role="tabpanel" aria-labelledby="filterTab">
@@ -78,7 +74,7 @@
       </div>
       <div class="list-toolbar">
         <span id="matchCount">0 篇匹配</span>
-        <div><button id="selectAll" class="text-button">全选</button><button id="clearSelection" class="text-button">清空勾选</button></div>
+        <div><button id="aiOpen" class="text-button">AI 分类</button><button id="selectAll" class="text-button">全选</button><button id="clearSelection" class="text-button">清空勾选</button></div>
       </div>
       <div id="notes" class="notes" aria-label="筛选结果"></div>
       <div class="selection-actions">
@@ -126,8 +122,49 @@
       <div id="completedJobs" class="jobs-list" aria-label="已完成记录"></div>
     </section>
   </main>
-  <footer id="status" role="status" aria-live="polite">准备就绪</footer>
+  <footer class="app-footer">
+    <div id="status" role="status" aria-live="polite">准备就绪</div>
+    <aside id="recoveryNotice" class="recovery-banner" hidden>
+      <button id="recover" class="danger" hidden>先恢复未完成的收藏</button>
+    </aside>
+  </footer>
+  <dialog id="aiDialog" aria-labelledby="aiTitle">
+    <div class="ai-header"><h2 id="aiTitle">AI 分类</h2><button id="aiClose" class="text-button" aria-label="关闭 AI 分类">关闭</button></div>
+    <div class="ai-body">
+      <p class="hint">只根据标题建议已有专辑，判断不了的归入「其他」。确认前不会加入待办或修改收藏。</p>
+      <details class="ai-settings">
+        <summary>首次安装与连接</summary>
+        <p class="hint">只需安装一次本机助手，并用 ChatGPT 登录 Codex。之后 Chrome 自动按需启动，日常无需运行命令或填写配对码。</p>
+        <p class="hint">首次安装：在项目目录运行下面的命令，完成后重新加载扩展。也可双击项目中的「安装本机助手.command」。</p>
+        <pre id="aiInstallCommand"></pre>
+        <button id="aiCheck" aria-describedby="aiConnectionStatus">检查连接</button>
+        <p id="aiConnectionStatus" class="hint" role="status" aria-live="polite"></p>
+      </details>
+      <div class="ai-options">
+        <label for="aiScope">分类范围</label>
+        <select id="aiScope"><option value="filtered">当前筛选结果</option><option value="selected">当前筛选中已勾选的笔记</option></select>
+        <label for="aiLimit">本次最多处理篇数</label><input id="aiLimit" type="number" min="1" max="2000" value="50">
+        <label class="ai-check"><input id="aiUnassigned" type="checkbox" checked>仅未归入任何专辑</label>
+        <p id="aiCount" class="hint"></p>
+        <details class="ai-settings"><summary>分类规则（可选）</summary>
+          <p id="aiBoards" class="hint"></p>
+          <label for="aiRules" class="sr-only">各专辑的分类规则</label>
+          <textarea id="aiRules" rows="4" maxlength="10000" placeholder="例如：英语与雅思收录考试、听力、口语；学习方法收录通用学习技巧。"></textarea>
+        </details>
+      </div>
+      <p class="hint">点击生成后，将通过本机 Codex 处理标题、专辑名称和分类规则，消耗已登录账号的 Codex 额度。分类仍使用云端模型；不传入帖子链接、Cookie 或正文。</p>
+      <div class="buttons"><button id="aiGenerate" class="primary">发送标题并生成建议</button><button id="aiStop" hidden>停止生成</button></div>
+      <p id="aiStatus" class="hint" role="status" aria-live="polite"></p>
+      <section id="aiReview" hidden>
+        <div class="ai-review-heading"><strong>检查分类建议</strong><div><button id="aiSelectAll" class="text-button">全选</button><button id="aiSelectNone" class="text-button">清空</button></div></div>
+        <div id="aiResults"></div>
+      </section>
+    </div>
+    <div class="ai-footer"><button id="aiConfirm" class="primary wide" disabled>确认勾选项并加入待办</button></div>
+  </dialog>
   <script src="core.js"></script>
   <script src="panel.js"></script>
+  <script src="ai.js"></script>
+  <script src="ai-panel.js"></script>
 </body>
 </html>

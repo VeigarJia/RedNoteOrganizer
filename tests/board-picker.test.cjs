@@ -26,7 +26,7 @@ test('actual board changes update the choices while preserving a valid selection
   const f = fixture();
   f.call("renderBoardOptions('b'); inventory.boards[1].name = '旅行与生活'; renderBoardOptions('a');");
   assert.equal(f.select.value, 'b');
-  assert.equal(f.select.children[2].textContent, '旅行与生活');
+  assert.equal(f.select.children.find(option => option.value === 'b').textContent, '旅行与生活');
   assert.equal(f.select.replacements, 2);
   f.call("inventory.boards.pop(); renderBoardOptions('a')");
   assert.equal(f.select.value, '');

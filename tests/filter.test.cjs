@@ -43,7 +43,7 @@ test('changing the membership filter clears and persists selection', async () =>
 test('incomplete inventory cannot classify notes as unassigned', async () => {
   const f = fixture();
   f.call('inventory.complete = false');
-  await assert.rejects(f.call('toggleUnassignedFilter()'), /仅核对专辑归属/);
+  await assert.rejects(f.call('toggleUnassignedFilter()'), /扫描专辑/);
   f.call('unassignedOnly = true');
   assert.deepEqual(f.ids(), []);
 });
