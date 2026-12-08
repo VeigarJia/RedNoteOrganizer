@@ -144,3 +144,10 @@
 - [Chrome 内容脚本](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)
 - [Chrome Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)
 - [Chrome Storage API](https://developer.chrome.com/docs/extensions/reference/api/storage)
+
+## 笔记位置缓存
+
+- 收藏扫描与查找会保存按账号隔离的位置提示；专辑扫描不覆盖收藏位置。
+- 新增测试覆盖深处目标减少滚动、位置偏移后回退、缓存附近未找到时仍须完整查找，以及缓存过期、尺寸变化、页面不符和位置尚未加载时忽略提示。
+- `node --test --test-reporter=dot tests/*.test.cjs`：97 项通过；内容脚本语法与 `git diff --check` 通过。
+- 尚未在真实小红书页面验证提速；刷新后未加载区域仍需网站逐步加载。

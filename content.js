@@ -81,6 +81,30 @@
     // happens to contain a footer from another part of the page.
     return [...scope.querySelectorAll('div,span,p')].some(el => visible(el) && outsideNoteText(el) && pattern.test(text(el)));
   }
+  // Positions are hints only; a cache miss must fall back to full traversal.
+  async function positionCache(account, reset = false) {
+    const key = `positions:${account}`, el = scroller();
+    const page = location.origin + new URL(location.href).pathname;
+    const width = el?.clientWidth || globalThis.innerWidth || 0;
+    const previous = reset ? null : (await chrome.storage.local.get(key))[key];
+    const valid = previous?.page === page && previous.width === width && previous.viewportHeight === el?.clientHeight && Date.now() - previous.updatedAt < 86400000;
+    const cache = valid ? previous : {page, width, viewportHeight: el?.clientHeight, notes: {}};
+    return {
+      notes: cache.notes,
+      remember() {
+        const root = scroller();
+        if (!root) return;
+        for (const link of document.querySelectorAll('.note-item a[href],section a[href],article a[href]')) {
+          const noteId = C.noteId(link.href);
+          if (!noteId || !visible(link)) continue;
+          const rect = link.getBoundingClientRect?.();
+          const origin = root === document.scrollingElement ? 0 : root.getBoundingClientRect?.().top || 0;
+          cache.notes[noteId] = Math.max(0, root.scrollTop + (rect ? rect.top - origin : 0) - root.clientHeight * 0.25);
+        }
+      },
+      save: () => chrome.storage.local.set({[key]: {...cache, updatedAt: Date.now()}})
+    };
+  }
   async function scan(message) {
     assertAccount(message.account);
     if (id()) throw Error('请先关闭笔记详情，扫描必须在收藏列表或专辑列表进行。');
@@ -90,6 +114,7 @@
     if (!isBoardList && !pageBoard && !location.search.includes('subTab=note')) throw Error('当前不是收藏笔记列表');
     if (pageBoard && message.boardId !== pageBoard) throw Error('专辑页面不匹配');
     const key = `scan:${message.account}:${pageBoard || message.kind}`;
+    const positions = !isBoardList && !pageBoard ? await positionCache(message.account, true) : null;
     // Count only this pass. Old records could include deleted saves and falsely
     // reach today's displayed total before the end of the list.
     let records = [];
@@ -102,6 +127,7 @@
       const control = (await chrome.storage.local.get('control')).control;
       if (control?.pause) { paused = true; break; }
       const incoming = isBoardList ? boards() : cards();
+      positions?.remember();
       records = isBoardList ? [...new Map([...records, ...incoming].map(b => [b.id, b])).values()] : C.mergeNotes(records, incoming);
       const m = isBoardList ? document.body.innerText.match(/专辑\s*[・·]\s*(\d+)/) : null;
       const liveExpected = isBoardList ? (m ? +m[1] : null) : expectedNotes();
@@ -133,6 +159,7 @@
     finishReason = paused ? 'paused' : finishReason || 'limit';
     const result = {account: message.account, records, expected, complete, paused, finishReason, updatedAt: Date.now()};
     await chrome.storage.local.set({[key]: result});
+    await positions?.save().catch(() => {});
     return result;
   }
   async function openNote(message) {
@@ -152,6 +179,9 @@
       return matches.find(a => a.classList.contains('cover')) || matches[0];
     };
     const seen = new Set();
+    const positions = await positionCache(message.account);
+    const hint = positions.notes[message.note.id];
+    let probeRemaining = 0;
     let lastReport = -Infinity, bottomSince = null, previousHeight = null, loadingSince = null;
     async function report(status) {
       const el = scroller(), scope = listScope();
@@ -160,10 +190,13 @@
     }
     try {
       if ((await chrome.storage.local.get('control')).control?.pause) { await report('paused'); return {paused: true}; }
-      // First use an already loaded card. Otherwise search afresh from the top;
-      // a prior job may have left us below the next target in a virtual list.
+      // Use loaded cards first, then a bounded cached neighborhood. If the hint
+      // is stale, restart from the top before concluding that a note is absent.
       if (!target(links())) {
-        scroller().scrollTo({top: 0, behavior: 'instant'});
+        const el = scroller();
+        const useHint = Number.isFinite(hint) && hint >= 0 && hint <= el.scrollHeight - el.clientHeight;
+        probeRemaining = useHint ? 12 : 0;
+        el.scrollTo({top: useHint ? Math.max(0, hint - el.clientHeight * 2) : 0, behavior: 'instant'});
         await delay(400);
       }
       for (let turn = 0; turn < 1800; turn++) {
@@ -172,6 +205,7 @@
         if (listMessage(/^(?:验证码|安全验证|请完成验证|访问过于频繁)[\s\S]{0,40}$/)) throw Error('页面出现验证或频率限制，请手动处理后再续接');
         if (listMessage(/^(?:加载失败|网络异常|网络错误|网络连接失败|请求失败|页面加载失败|出错了)[\s\S]{0,50}$/)) throw Error('收藏列表加载异常，尚未完成查找；没有修改收藏');
         const incoming = links(), previousCount = seen.size;
+        positions.remember();
         for (const link of incoming) seen.add(C.noteId(link.href));
         const link = target(incoming);
         if (link) {
@@ -182,6 +216,13 @@
         }
         const el = scroller();
         if (!el || el.clientHeight <= 0) throw Error('无法确定收藏列表的滚动区域，没有修改收藏');
+        if (probeRemaining && (--probeRemaining === 0 || el.scrollTop + el.clientHeight >= el.scrollHeight - 4)) {
+          seen.clear();
+          bottomSince = previousHeight = loadingSince = null;
+          el.scrollTo({top: 0, behavior: 'instant'});
+          await delay(400);
+          continue;
+        }
         const loading = listMessage(/^(?:加载中|正在加载)[.…\s]*$/, listScope());
         const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
         const unchanged = seen.size === previousCount && previousHeight === el.scrollHeight;
@@ -215,6 +256,8 @@
     } catch (error) {
       await report('failed');
       throw error;
+    } finally {
+      await positions.save().catch(() => {});
     }
   }
   function collectControl() {

@@ -23,7 +23,7 @@ async function scanFixture({count = 1077, expected = 1437, footer = '没有更�
     location: {origin: 'https://www.xiaohongshu.com', href: boardPage ? 'https://www.xiaohongshu.com/board/' + 'b'.repeat(24) : `https://www.xiaohongshu.com/user/profile/${account}?tab=fav&subTab=note`, search: boardPage ? '' : '?tab=fav&subTab=note'},
     document: {body: {innerText: `笔记 · ${expected}`}, scrollingElement: root,
       querySelector: () => visibleCards()[0],
-      querySelectorAll: selector => selector === 'a[href]' ? [me] : selector === 'section.note-item, .note-item' ? visibleCards() : selector === 'div,span,p' ? [marker, el(errorMessage), ...(loading ? [el('加载中…')] : [])] : []},
+      querySelectorAll: selector => selector === 'a[href]' ? [me] : selector === 'section.note-item, .note-item' ? visibleCards() : selector === '.note-item a[href],section a[href],article a[href]' ? visibleCards().flatMap(card => card.querySelectorAll().map(link => ({...el('note'), ...link, getBoundingClientRect: () => ({top: 300})}))) : selector === 'div,span,p' ? [marker, el(errorMessage), ...(loading ? [el('加载中…')] : [])] : []},
     getComputedStyle: () => ({visibility: 'visible'}),
     setTimeout: callback => { tick++; callback(); }, setInterval: () => 1, clearInterval() {},
     chrome: {storage: {local: {get: async key => ({[key]: storage[key]}), set: async values => Object.assign(storage, values)}},
@@ -31,8 +31,15 @@ async function scanFixture({count = 1077, expected = 1437, footer = '没有更�
   vm.runInContext(source('content.js'), context);
   const response = await new Promise(resolve => listener({channel: 'RNO', type: 'scan', account, kind: 'notes', ...(boardPage ? {boardId: 'b'.repeat(24)} : {})}, {}, resolve));
   assert.equal(response.ok, true, response.error);
-  return {...response.result, ticks: tick};
+  return {...response.result, ticks: tick, positions: storage[`positions:${account}`]};
 }
+
+test('collection scans persist card positions, while album scans do not replace them', async () => {
+  const collection = await scanFixture({count: 3, expected: 3});
+  assert.equal(Object.keys(collection.positions.notes).length, 3);
+  assert.equal(collection.positions.notes['0'.repeat(24)], 100);
+  assert.equal((await scanFixture({count: 3, expected: 3, boardPage: true})).positions, undefined);
+});
 
 test('visible end accepts 1077 available notes against a header total of 1437', async () => {
   const result = await scanFixture();

@@ -158,6 +158,7 @@ function renderNotes() {
     label.append(check, title); $('notes').append(label);
   }
 }
+const compareQueueJobs = (a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.id.localeCompare(b.id);
 function renderJobs() {
   const counts = {pending: 0, running: 0, success: 0, failed: 0, recovery: 0, skipped: 0};
   for (const job of allJobs) counts[job.status] = (counts[job.status] || 0) + 1;
@@ -179,7 +180,8 @@ function renderJobs() {
     const empty = document.createElement('p'); empty.className = 'empty-state';
     empty.textContent = completed ? '暂无已完成记录' : '暂无待办，到「筛选」页选笔记加入待办。'; list.append(empty);
   }
-  for (const job of [...pageJobs].sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 60)) {
+  const orderedJobs = [...pageJobs].sort(completed ? (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) : compareQueueJobs);
+  for (const job of orderedJobs.slice(0, 60)) {
     const div = document.createElement('div'); div.className = 'job';
     const state = document.createElement('span'); state.className = job.status === 'success' ? 'pill ok' : ['failed', 'recovery'].includes(job.status) ? 'pill err' : 'pill';
     state.textContent = job.status === 'success' && job.action === 'uncollect' ? '已取消收藏' : ({pending: '待处理', running: '处理中', success: '已入夹', failed: '失败', recovery: '待恢复', skipped: '保留跳过'})[job.status];
@@ -416,7 +418,7 @@ async function run() {
     await goto(profileUrl + '?tab=fav&subTab=note');
     while (!await paused()) {
       const data = await chrome.storage.local.get(null);
-      const job = Object.entries(data).filter(([key, value]) => key.startsWith('job:') && value.account === account && value.status === 'pending').map(([,v]) => v).sort((a,b) => a.createdAt-b.createdAt)[0];
+      const job = Object.entries(data).filter(([key, value]) => key.startsWith('job:') && value.account === account && value.status === 'pending').map(([,v]) => v).sort(compareQueueJobs)[0];
       if (!job) {
         if (enqueuing) { await sleep(100); continue; }
         say('本轮待办已处理完毕。请查看成功、保留跳过和失败记录。'); break;

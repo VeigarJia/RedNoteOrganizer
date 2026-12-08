@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const C = require('../core.js');
 
-async function lookupFixture({initialTop = 0, targetPage = 2, missing = false, loadingUntil = 0, empty = false, networkError = false, pauseAt = Infinity, height = 6000, continuousLoading = false, outsideLoading = false} = {}) {
+async function lookupFixture({initialTop = 0, targetPage = 2, missing = false, loadingUntil = 0, empty = false, networkError = false, pauseAt = Infinity, height = 6000, continuousLoading = false, outsideLoading = false, cachedTop, cacheOverrides = {}} = {}) {
   const account = 'a'.repeat(24), targetId = 'f'.repeat(24);
   const epoch = Date.now(), scrolls = [], progress = [];
   let elapsed = 0, listener, clicks = 0, lastNewPageAt = 0, furthestPage = -1;
@@ -31,7 +31,8 @@ async function lookupFixture({initialTop = 0, targetPage = 2, missing = false, l
     });
   }
   class Clock extends Date { static now() { return epoch + elapsed; } }
-  const data = {};
+  const cacheKey = `positions:${account}`;
+  const data = cachedTop === undefined ? {} : {[cacheKey]: {page: location.href.split('?')[0], width: 0, viewportHeight: 800, updatedAt: epoch, notes: {[targetId]: cachedTop}, ...cacheOverrides}};
   const context = vm.createContext({Date: Clock, URL, RNO: C, RNOTransaction: {}, location,
     document: {body: {innerText: ''}, scrollingElement: root,
       querySelector: selector => selector === '.note-item' && !empty ? card : null,
@@ -46,14 +47,49 @@ async function lookupFixture({initialTop = 0, targetPage = 2, missing = false, l
     getComputedStyle: () => ({visibility: 'visible', overflowY: 'visible'}), crypto: {randomUUID: () => 'lease'},
     setTimeout: (callback, ms) => { elapsed += ms; callback(); }, setInterval: () => 1, clearInterval() {},
     chrome: {storage: {local: {
-      get: async () => ({control: {pause: elapsed >= pauseAt}}),
+      get: async key => key === 'control' ? {control: {pause: elapsed >= pauseAt}} : {[key]: data[key]},
       set: async values => { Object.assign(data, values); if (values.lookupProgress) progress.push(values.lookupProgress); }
     }}, runtime: {onMessage: {addListener: callback => { listener = callback; }}, sendMessage: async () => ({ok: true})}}
   });
   vm.runInContext(fs.readFileSync(require.resolve('../content.js'), 'utf8'), context);
   const response = await new Promise(resolve => listener({channel: 'RNO', type: 'openNote', account, note: {id: targetId, title: 'target'}}, {}, resolve));
-  return {response, elapsed, clicks, scrolls, progress, lastNewPageAt};
+  return {response, elapsed, clicks, scrolls, progress, lastNewPageAt, cache: data[cacheKey]};
 }
+
+test('a cached neighborhood finds a deep target with fewer scrolls', async () => {
+  const options = {height: 60000, targetPage: 50};
+  const baseline = await lookupFixture(options);
+  const cached = await lookupFixture({...options, cachedTop: 40000});
+  assert.equal(cached.response.ok, true, cached.response.error);
+  assert.equal(cached.scrolls[0], 38400);
+  assert.ok(cached.scrolls.length < baseline.scrolls.length / 5);
+  assert.ok(Number.isFinite(cached.cache.notes['f'.repeat(24)]));
+});
+test('a stale position falls back to a full pass and still finds an earlier target', async () => {
+  const f = await lookupFixture({height: 60000, targetPage: 1, cachedTop: 40000});
+  assert.equal(f.response.ok, true, f.response.error);
+  assert.equal(f.scrolls[0], 38400);
+  assert.ok(f.scrolls.includes(0));
+  assert.equal(f.clicks, 1);
+});
+test('a cache miss at the bottom never bypasses full traversal before not-found', async () => {
+  const f = await lookupFixture({missing: true, cachedTop: 5000});
+  assert.equal(f.response.code, 'NOTE_NOT_FOUND');
+  assert.equal(f.scrolls[0], 3400);
+  assert.ok(f.scrolls.includes(0));
+  assert.equal(f.clicks, 0);
+});
+test('expired, resized, foreign-page and unreachable hints are ignored', async () => {
+  for (const options of [
+    {cacheOverrides: {updatedAt: 0}}, {cacheOverrides: {width: 500}},
+    {cacheOverrides: {viewportHeight: 600}}, {cacheOverrides: {page: 'other'}},
+    {cachedTop: 100000}
+  ]) {
+    const f = await lookupFixture({cachedTop: 4000, ...options});
+    assert.equal(f.response.ok, true, f.response.error);
+    assert.equal(f.scrolls[0], 0);
+  }
+});
 
 test('constant-size virtual cards are searched by overlapping viewports', async () => {
   const f = await lookupFixture();
